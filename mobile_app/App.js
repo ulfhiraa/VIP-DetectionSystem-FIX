@@ -55,12 +55,12 @@ export default function App() {
   // const NAMIRA_URL = "http://192.168.1.54:3000"; 
 
   // kos
-  // const API_URL = "http://192.168.110.103:5001"; 
-  // const NAMIRA_URL = "http://192.168.110.103:3000"; 
+  const API_URL = "http://192.168.110.102:5001"; 
+  const NAMIRA_URL = "http://192.168.110.102:3000"; 
 
   // kampus
-  const API_URL = "http://10.69.3.65:5001"; 
-  const NAMIRA_URL = "http://10.69.3.65:3000"; 
+  // const API_URL = "http://10.69.1.228:5001"; 
+  // const NAMIRA_URL = "http://10.69.1.228:3000"; 
 
   // Daftarkan Expo Push Token ke server agar webcam bisa kirim notif
   const registerPushToken = async (apiUrl) => {

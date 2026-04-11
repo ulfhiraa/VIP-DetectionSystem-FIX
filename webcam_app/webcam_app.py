@@ -16,7 +16,7 @@ WIDTH, HEIGHT = 1280, 720
 # THRESHOLD: 0.40 
 THRESHOLD     = 0.40   
 CONF_DETECT   = 0.7    # MediaPipe lebih selektif nyari muka
-REPORT_DELAY  = 10     # Cooldown 10 detik (biar orang lewat cepet ketangkep)
+REPORT_DELAY  = 5    # Cooldown 10 detik (biar orang lewat cepet ketangkep)
 
 # ─── 2. INIT MODEL ────────────────────────────────────────
 mp_face_detection = mp.solutions.face_detection

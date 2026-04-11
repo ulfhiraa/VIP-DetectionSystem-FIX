@@ -13,6 +13,11 @@ recognition_engine/eo_reports/
 recognition_engine/debug_live.jpg
 recognition_engine/calibration_image_sample_data*.npy
 
+# reports (Laporan hasil pengujian)
+reports/
+eo_reports/
+__pycache__/
+
 # OS files
 .DS_Store
 Thumbs.db
