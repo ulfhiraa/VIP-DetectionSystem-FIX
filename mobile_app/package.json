@@ -4,11 +4,12 @@
     "expo-av": "~16.0.8",
     "expo-camera": "~17.0.10",
     "expo-face-detector": "^13.0.2",
+    "expo-notifications": "~0.32.16",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "react-native-vision-camera": "^4.7.3",
     "react-native-vision-camera-face-detector": "^1.10.1",
     "react-native-worklets-core": "^1.6.3",
-    "expo-notifications": "~0.32.16"
+    "socket.io-client": "^4.8.3"
   }
 }

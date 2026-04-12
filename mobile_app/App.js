@@ -7,6 +7,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { Audio } from 'expo-av';
 import * as Notifications from 'expo-notifications';
+import { io } from "socket.io-client";
 
 // Notifikasi tampil saat app di foreground juga
 Notifications.setNotificationHandler({
@@ -90,64 +91,47 @@ export default function App() {
   };
 
   useEffect(() => {
-    Audio.setAudioModeAsync({
-      playsInSilentModeIOS:       true,
-      allowsRecordingIOS:         false,
-      shouldDuckAndroid:          true,
-      playThroughEarpieceAndroid: false,
-    }).catch(() => {});
+  // 1. Inisialisasi koneksi ke Server Backend
+  // Sesuaikan API_URL dengan alamat IP laptopmu (contoh: http://192.168.1.5:5001)
+  const socket = io(API_URL); 
 
-    // Minta izin notifikasi saat app pertama buka
-    (async () => {
-      const { status } = await Notifications.requestPermissionsAsync();
-      if (status !== 'granted') {
-        console.log('[Notif] Izin notifikasi ditolak');
-      } else {
-        registerPushToken(API_URL);
-      }
-    })();
-  }, []);
+  socket.on("connect", () => {
+    console.log("✅ Terhubung ke WebSocket Server!");
+  });
 
-  // Polling ke server setiap 3 detik untuk cek notif dari webcam
-  const startPolling = (apiUrl) => {
-    if (pollInterval.current) return; // jangan dobel
-    pollInterval.current = setInterval(async () => {
-      try {
-        const res  = await fetch(`${apiUrl}/poll_notifications`);
-        const data = await res.json();
-        if (data.notifications?.length > 0) {
-          for (const notif of data.notifications) {
-            await Notifications.scheduleNotificationAsync({
-              content: {
-                title: 'VIP TERDETEKSI (Webcam)',
-                body:  `${notif.name} terdeteksi dari Webcam (${notif.score}%)`,
-                sound: true,
-              },
-              trigger: null,
-            });
-          }
-        }
-      } catch (_) {}
-    }, 3000);
-  };
+  // 2. Mendengarkan siaran 'new_vip_detected' dari Flask
+  socket.on("new_vip_detected", async (data) => {
+    console.log("🔔 Notifikasi Masuk:", data.name);
+    
+    // Memberikan getaran pada HP
+    Vibration.vibrate();
 
-  const stopPolling = () => {
-    if (pollInterval.current) {
-      clearInterval(pollInterval.current);
-      pollInterval.current = null;
-    }
-  };
-
-  // Kirim notifikasi lokal saat VIP terdeteksi
-  const sendVipNotification = async (names) => {
-    const label = names.length === 1
-      ? `${names[0]} terdeteksi!`
-      : `${names[0]} dan ${names.length - 1} VIP lainnya terdeteksi!`;
+    // Memunculkan Notifikasi Push di HP
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: 'VIP TERDETEKSI',
-        body:  label,
+        title: 'VIP TERDETEKSI (Webcam)',
+        body: `${data.name} baru saja hadir! (Akurasi: ${data.score}%)`,
         sound: true,
+        priority: Notifications.AndroidNotificationPriority.HIGH,
+      },
+      trigger: null, // null berarti langsung muncul detik ini juga
+    });
+  });
+
+    // 3. Bersihkan koneksi saat aplikasi ditutup (Cleanup)
+    return () => {
+      socket.disconnect();
+    };
+  }, []);
+
+  // Kirim notifikasi lokal saat VIP terdeteksi
+  const sendVipNotification = async (name, confidence) => {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'VIP TERDETEKSI (Mobile)', // Sumbernya kita tulis Mobile
+        body:  `${name} baru saja hadir! (Akurasi: ${confidence}%)`,
+        sound: true,
+        priority: Notifications.AndroidNotificationPriority.HIGH,
       },
       trigger: null,
     });
@@ -295,7 +279,7 @@ export default function App() {
           if (now - lastSound.current > 3000) { playAlertSound(); lastSound.current = now; }
           
           // Kirim notifikasi push lokal
-          sendVipNotification(data.predictions.map(v => v.identity));
+          data.predictions.forEach(v => sendVipNotification(v.identity, v.confidence));
           
           data.predictions.forEach(v => sendToEO(v.identity, v.confidence, photo.base64));
           

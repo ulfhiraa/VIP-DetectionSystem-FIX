@@ -7,12 +7,14 @@ import base64
 import tensorflow as tf
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
+from flask_socketio import SocketIO, emit
 from datetime import datetime
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
 app = Flask(__name__)
 CORS(app)
+socketio = SocketIO(app, cors_allowed_origins="*")
 
 # ─── CONFIG ───────────────────────────────────────────────
 DATASET_PATH   = "./dataset_vip"
@@ -388,18 +390,22 @@ def register_token():
 @app.route("/notify_vip", methods=["POST"])
 def notify_vip():
     try:
-        data  = request.json
-        name  = data.get("name", "VIP")
+        data = request.json
+        # Ambil data dari webcam_app.py
+        name = data.get("name", "Unknown")
         score = data.get("score", 0)
-        pending_notifications.append({
-            "name":  name,
-            "score": score,
-            "time":  time.time()
+        
+        # Kirim secara instan ke HP via WebSocket
+        socketio.emit('new_vip_detected', {
+            'name': name,
+            'score': score,
+            'timestamp': datetime.now().strftime("%H:%M:%S")
         })
-        print(f"✅ Notif antri untuk HP: {name} ({score}%)")
-        return jsonify({"status": "queued"})
+        
+        print(f"  🚀 [WebSocket] Notifikasi instan dikirim: {name}")
+        return jsonify({"status": "success", "message": "Notification broadcasted"})
     except Exception as e:
-        print(f"❌ Error notify_vip: {e}")
+        print(f"[ERROR notify_vip] {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -461,4 +467,5 @@ def sync_vip():
 
 # ─── RUN ──────────────────────────────────────────────────
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001, debug=False, threaded=True)
+    # app.run(host="0.0.0.0", port=5001, debug=False, threaded=True)
+    socketio.run(app, host="0.0.0.0", port=5001, debug=False)
