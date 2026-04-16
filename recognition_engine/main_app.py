@@ -45,6 +45,9 @@ known_names     = []
 executor        = ThreadPoolExecutor(max_workers=4)
 sync_lock       = threading.Lock()
 
+# State order aktif — diset saat login via QR Namira
+active_order_id = None
+
 # State global untuk kontrol webcam dari mobile
 webcam_active    = False
 webcam_thread    = None
@@ -58,7 +61,7 @@ face_detector_wc = mp_face_detection_wc.FaceDetection(
     model_selection=1, min_detection_confidence=0.7
 )
 
-# Load model YOLOv8-face TFLite untuk deteksi wajah di mobile
+# Load model YOLOv8-face TFLite
 print("Memuat model TFLite...")
 interpreter = tf.lite.Interpreter(model_path=TFLITE_MODEL)
 interpreter.allocate_tensors()
@@ -70,7 +73,6 @@ print(f"  Output: {output_details[0]['shape']}")
 
 
 def detect_faces_tflite(img_bgr):
-    # Deteksi wajah menggunakan YOLOv8-face TFLite dengan NMS sederhana
     orig_h, orig_w = img_bgr.shape[:2]
     img_resized = cv2.resize(img_bgr, (YOLO_SIZE, YOLO_SIZE))
     img_rgb     = cv2.cvtColor(img_resized, cv2.COLOR_BGR2RGB)
@@ -94,7 +96,6 @@ def detect_faces_tflite(img_bgr):
         if x2 > x1 and y2 > y1:
             boxes_out.append((x1, y1, x2, y2, float(conf)))
 
-    # Non-Maximum Suppression untuk menghilangkan deteksi ganda
     boxes_out.sort(key=lambda x: x[4], reverse=True)
     final_boxes = []
     for box in boxes_out:
@@ -116,7 +117,6 @@ def detect_faces_tflite(img_bgr):
 
 
 def initialize_engine():
-    # Load dan encode dataset VIP dari folder lokal (fallback jika tidak ada sync QR)
     print("Memulai AI engine...")
     if not os.path.exists(DATASET_PATH):
         print("[INFO] Dataset lokal tidak ditemukan — menunggu sync dari QR Code.")
@@ -161,7 +161,6 @@ initialize_engine()
 
 
 def run_webcam():
-    # Thread deteksi wajah via webcam — dijalankan headless tanpa tampilan layar
     global webcam_active
     cap = cv2.VideoCapture(0)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -206,7 +205,6 @@ def run_webcam():
                     if best_dist <= WEBCAM_THRESHOLD:
                         name, is_vip = known_names[idx], True
 
-                # Kirim laporan ke server jika VIP terdeteksi (dengan cooldown)
                 if is_vip:
                     now = time.time()
                     if name not in last_report_wc or (now - last_report_wc[name]) > WEBCAM_DELAY:
@@ -230,7 +228,6 @@ def run_webcam():
 
 @app.route("/identify", methods=["POST"])
 def identify():
-    # Identifikasi wajah dari gambar yang dikirim aplikasi mobile
     try:
         data       = request.json
         image_data = base64.b64decode(data['image'])
@@ -286,7 +283,6 @@ def identify():
 
 @app.route("/report_to_eo", methods=["POST"])
 def report_to_eo():
-    # Terima hasil deteksi dari mobile/webcam, simpan foto dan data ke MySQL
     try:
         data      = request.json
         name      = data.get('name', 'Unknown')
@@ -310,9 +306,8 @@ def report_to_eo():
         with open(filepath, "wb") as f:
             f.write(img_data)
 
-        # Simpan ke folder legacy eo_reports (untuk kompatibilitas sistem lama)
         try:
-            date_path = os.path.join(EO_REPORT_PATH, now.strftime("%d-%m-%Y"))
+            date_path  = os.path.join(EO_REPORT_PATH, now.strftime("%d-%m-%Y"))
             vip_folder = os.path.join(date_path, name)
             os.makedirs(vip_folder, exist_ok=True)
             legacy_filename = f"{name}_{score}_{source}_{int(time.time())}.jpg"
@@ -320,7 +315,6 @@ def report_to_eo():
                 f_legacy.write(img_data)
         except: pass
 
-        # Simpan ke database MySQL
         try:
             conn   = mysql.connector.connect(**DB_CONFIG)
             cursor = conn.cursor()
@@ -350,7 +344,6 @@ def report_to_eo():
 
 @app.route("/get_vip_encodings", methods=["GET"])
 def get_vip_encodings():
-    # Kirim encoding VIP ke webcam_app.py saat startup (sync data)
     try:
         vips = [{"name": name, "encoding": enc.tolist()}
                 for name, enc in zip(known_names, known_encodings)]
@@ -360,17 +353,39 @@ def get_vip_encodings():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+@app.route("/set_active_order", methods=["POST"])
+def set_active_order():
+    # Simpan order_id aktif saat login via QR Namira
+    global active_order_id
+    active_order_id = request.json.get("order_id")
+    print(f"Order aktif: {active_order_id}")
+    return jsonify({"status": "success"})
+
+
 @app.route("/get_attendance", methods=["GET"])
 def get_attendance():
-    # Ambil riwayat deteksi dari MySQL, kelompokkan by tanggal dan nama VIP
+    # Filter by order aktif jika ada, tampil semua jika tidak
     try:
         conn   = mysql.connector.connect(**DB_CONFIG)
         cursor = conn.cursor(dictionary=True)
-        cursor.execute("""
-            SELECT vip_name, confidence, source, image_capture_path, detected_at
-            FROM face_detections
-            ORDER BY detected_at DESC
-        """)
+
+        if active_order_id:
+            cursor.execute("""
+                SELECT fd.vip_name, fd.confidence, fd.source,
+                       fd.image_capture_path, fd.detected_at
+                FROM face_detections fd
+                LEFT JOIN vip_guests vg ON fd.vip_guest_id = vg.id
+                WHERE vg.order_id = %s OR fd.vip_guest_id IS NULL
+                ORDER BY fd.detected_at DESC
+            """, (active_order_id,))
+        else:
+            cursor.execute("""
+                SELECT vip_name, confidence, source,
+                       image_capture_path, detected_at
+                FROM face_detections
+                ORDER BY detected_at DESC
+            """)
+
         rows = cursor.fetchall()
         cursor.close()
         conn.close()
@@ -405,19 +420,16 @@ def get_attendance():
 
 @app.route('/reports/<path:filepath>')
 def serve_report_image(filepath):
-    # Serve foto hasil deteksi untuk ditampilkan di aplikasi mobile
     return send_from_directory('reports', filepath)
 
 
 @app.route('/eo_reports/<path:filepath>')
 def serve_image(filepath):
-    # Serve foto dari folder legacy eo_reports
     return send_from_directory(EO_REPORT_PATH, filepath)
 
 
 @app.route("/reload", methods=["POST"])
 def reload():
-    # Reload ulang dataset VIP dari folder lokal
     global known_encodings, known_names
     known_encodings = []
     known_names     = []
@@ -427,7 +439,6 @@ def reload():
 
 @app.route("/sync_vip", methods=["POST"])
 def sync_vip():
-    # Sync data VIP dari mobile via JWT embedding
     try:
         global known_encodings, known_names
         data = request.json
@@ -456,7 +467,6 @@ def sync_vip():
 
 @app.route("/sync_vip_from_namira", methods=["POST"])
 def sync_vip_from_namira():
-    # Sync data VIP dari website EO (Namira) via photo_url
     if not sync_lock.acquire(blocking=False):
         return jsonify({"status": "error", "message": "Sync sedang berjalan, harap tunggu"}), 429
     try:
@@ -507,7 +517,6 @@ def sync_vip_from_namira():
 
 @app.route("/webcam_status", methods=["GET"])
 def get_webcam_status():
-    # Cek status webcam (aktif/tidak)
     return jsonify({"active": webcam_active})
 
 
@@ -523,7 +532,6 @@ def handle_disconnect():
 
 @socketio.on("start_webcam")
 def handle_start_webcam():
-    # Aktifkan webcam dari mobile via Socket.IO
     global webcam_active, webcam_thread
     if not webcam_active:
         webcam_active = True
@@ -535,7 +543,6 @@ def handle_start_webcam():
 
 @socketio.on("stop_webcam")
 def handle_stop_webcam():
-    # Nonaktifkan webcam dari mobile via Socket.IO
     global webcam_active
     webcam_active = False
     print("[WEBCAM] Dinonaktifkan dari Mobile")

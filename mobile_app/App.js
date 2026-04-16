@@ -189,7 +189,6 @@ export default function App() {
     try {
       const vipRes = await fetch(`${NAMIRA_URL}/vip/${order_id}/public`);
       const vipList = await vipRes.json();
-      
       const syncRes = await fetch(`${API_URL}/sync_vip_from_namira`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -204,6 +203,14 @@ export default function App() {
       const result = await syncRes.json();
       if (result.status === 'success') {
         setJwtToken(`namira:${order_id}`);
+
+        // Set order aktif SEBELUM Alert agar sudah siap saat user tekan MULAI
+        await fetch(`${API_URL}/set_active_order`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order_id }),
+        });
+
         Alert.alert("Login Berhasil ✅", `Event: ${event_name} Berhasil Sync.`,
           [{ text: "MULAI", onPress: () => { setScreen('home'); setQrScanned(false); isScannedRef.current = false; isSyncing.current = false; } }]
         );
