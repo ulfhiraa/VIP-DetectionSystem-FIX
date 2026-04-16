@@ -9,7 +9,7 @@ import { Audio } from 'expo-av';
 import * as Notifications from 'expo-notifications';
 import { io } from "socket.io-client";
 
-// Notifikasi tampil saat app di foreground juga
+// Notifikasi tampil saat app di foreground
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
@@ -42,13 +42,17 @@ export default function App() {
   const [jwtToken, setJwtToken]   = useState(null);
   const [qrScanned, setQrScanned] = useState(false);
 
+  const [webcamActive, setWebcamActive] = useState(false);
+  const socketRef = useRef(null);
+
   //  REFS 
   const cameraRef    = useRef(null);
   const isProcessing = useRef(false);
   const scanningRef  = useRef(false);
   const lastSound    = useRef(0);
   const vipCooldown  = useRef({});
-  const pollInterval  = useRef(null);
+  const isSyncing    = useRef(false);
+  const isScannedRef = useRef(false); 
 
   // CONFIG IP ADDRESS (GANTI SESUAI JARINGAN, PASTIKAN LAPTOP & HP SATU WIFI)
   // kontrakan
@@ -56,86 +60,43 @@ export default function App() {
   // const NAMIRA_URL = "http://192.168.1.54:3000"; 
 
   // kos
-  const API_URL = "http://192.168.110.102:5001"; 
-  const NAMIRA_URL = "http://192.168.110.102:3000"; 
+  const API_URL = "http://192.168.110.103:5001"; 
+  const NAMIRA_URL = "http://192.168.110.103:3000"; 
 
   // kampus
   // const API_URL = "http://10.69.1.228:5001"; 
   // const NAMIRA_URL = "http://10.69.1.228:3000"; 
 
-  // Daftarkan Expo Push Token ke server agar webcam bisa kirim notif
-  const registerPushToken = async (apiUrl) => {
-    try {
-      // Coba ExpoPushToken dulu (butuh projectId di app.json)
-      // Fallback ke DevicePushToken jika gagal
-      let token = null;
-      try {
-        const tokenData = await Notifications.getExpoPushTokenAsync();
-        token = tokenData.data;
-      } catch (_) {
-        const tokenData = await Notifications.getDevicePushTokenAsync();
-        token = tokenData.data;
-      }
-      console.log('[PushToken]', token);
-      if (!token) return;
-      await fetch(`${apiUrl}/register_token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-      console.log('[PushToken] Token berhasil didaftarkan ke server');
-      startPolling(apiUrl);
-    } catch (e) {
-      console.log('[PushToken] Gagal daftar:', e.message);
-    }
-  };
-
   useEffect(() => {
-  // 1. Inisialisasi koneksi ke Server Backend
-  // Sesuaikan API_URL dengan alamat IP laptopmu (contoh: http://192.168.1.5:5001)
-  const socket = io(API_URL); 
-
-  socket.on("connect", () => {
-    console.log("✅ Terhubung ke WebSocket Server!");
-  });
-
-  // 2. Mendengarkan siaran 'new_vip_detected' dari Flask
-  socket.on("new_vip_detected", async (data) => {
-    console.log("🔔 Notifikasi Masuk:", data.name);
-    
-    // Memberikan getaran pada HP
-    Vibration.vibrate();
-
-    // Memunculkan Notifikasi Push di HP
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title: 'VIP TERDETEKSI (Webcam)',
-        body: `${data.name} baru saja hadir! (Akurasi: ${data.score}%)`,
-        sound: true,
-        priority: Notifications.AndroidNotificationPriority.HIGH,
-      },
-      trigger: null, // null berarti langsung muncul detik ini juga
-    });
-  });
-
-    // 3. Bersihkan koneksi saat aplikasi ditutup (Cleanup)
-    return () => {
-      socket.disconnect();
-    };
+    Audio.setAudioModeAsync({
+      playsInSilentModeIOS:       true,
+      allowsRecordingIOS:         false,
+      shouldDuckAndroid:          true,
+      playThroughEarpieceAndroid: false,
+    }).catch(() => {});
   }, []);
 
-  // Kirim notifikasi lokal saat VIP terdeteksi
-  const sendVipNotification = async (name, confidence) => {
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title: 'VIP TERDETEKSI (Mobile)', // Sumbernya kita tulis Mobile
-        body:  `${name} baru saja hadir! (Akurasi: ${confidence}%)`,
-        sound: true,
-        priority: Notifications.AndroidNotificationPriority.HIGH,
-      },
-      trigger: null,
+  useEffect(() => {
+    const socket = io(API_URL);
+    socketRef.current = socket;  // ← tambah ini
+    socket.on("connect_error", (err) => console.log("❌ Socket error:", err.message));
+    socket.on("connect", () => console.log("✅ Socket terhubung!"));
+    socket.on("new_vip_detected", async (data) => {
+      console.log("🔔 Notifikasi:", data.name);
+      Vibration.vibrate();
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `VIP TERDETEKSI (${data.source})`,
+          body:  `${data.name} baru saja hadir! (Akurasi: ${data.score}%)`,
+          sound: true,
+        },
+        trigger: null,
+      });
     });
-  };
+    socket.on("webcam_status", (data) => {
+      setWebcamActive(data.status === "active");
+    });
+  }, []);
 
   // UTILS
   const playAlertSound = async () => {
@@ -176,7 +137,10 @@ export default function App() {
 
   // LOGIN & SYNC LOGIC (Hybrid Mode)
   const handleBarCodeScanned = async ({ data }) => {
+    if (isScannedRef.current) return;
+    isScannedRef.current = true;
     setQrScanned(true);
+
     let parsed = null;
     try { parsed = JSON.parse(data); } catch (_) {}
 
@@ -187,19 +151,19 @@ export default function App() {
     }
 
     // MODE 2: JWT Offline
-    setJwtToken(data);
     try {
       const payload = data.split('.')[1];
       const decoded = JSON.parse(atob(payload));
       const vips    = decoded.vips;
 
       if (!vips || vips.length === 0) {
-        Alert.alert("Login Berhasil", "Tidak ada data VIP.", [
-          { text: "MASUK", onPress: () => { setScreen('home'); setQrScanned(false); } }
+        Alert.alert("QR Tidak Valid", "QR code ini bukan untuk aplikasi VIP.", [
+          { text: "OK", onPress: () => { setQrScanned(false); isScannedRef.current = false; } }
         ]);
         return;
       }
 
+      setJwtToken(data);
       const res = await fetch(`${API_URL}/sync_vip`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -208,18 +172,22 @@ export default function App() {
       const result = await res.json();
       if (result.status === 'success') {
         Alert.alert("Login Berhasil", `${result.vip_count} VIP Tersinkron.`, 
-          [{ text: "MASUK", onPress: () => { setScreen('home'); setQrScanned(false); } }]
+          [{ text: "MASUK", onPress: () => { setScreen('home'); setQrScanned(false); isScannedRef.current = false; } }]
         );
       }
     } catch (e) { 
-      setScreen('home'); setQrScanned(false); 
+      Alert.alert("QR Tidak Valid", "QR code ini bukan untuk aplikasi VIP.", [
+        { text: "OK", onPress: () => { setQrScanned(false); isScannedRef.current = false; } }
+      ]);
     }
   };
 
   const handleNamiraQR = async (qrPayload) => {
+    if (isSyncing.current) return;
+    isSyncing.current = true;
     const { order_id, event_name } = qrPayload;
     try {
-      const vipRes = await fetch(`${NAMIRA_URL}/vips/${order_id}/public`);
+      const vipRes = await fetch(`${NAMIRA_URL}/vip/${order_id}/public`);
       const vipList = await vipRes.json();
       
       const syncRes = await fetch(`${API_URL}/sync_vip_from_namira`, {
@@ -236,13 +204,15 @@ export default function App() {
       const result = await syncRes.json();
       if (result.status === 'success') {
         setJwtToken(`namira:${order_id}`);
-        Alert.alert("Login Berhasil âœ“", `Event: ${event_name} Berhasil Sync.`,
-          [{ text: "MULAI", onPress: () => { setScreen('home'); setQrScanned(false); } }]
+        Alert.alert("Login Berhasil ✅", `Event: ${event_name} Berhasil Sync.`,
+          [{ text: "MULAI", onPress: () => { setScreen('home'); setQrScanned(false); isScannedRef.current = false; isSyncing.current = false; } }]
         );
       }
     } catch (e) { 
       Alert.alert("Sync Gagal", "Pastikan laptop & HP satu WiFi.");
-      setQrScanned(false); 
+      isSyncing.current = false;
+      setQrScanned(false);
+      isScannedRef.current = false;
     }
   };
 
@@ -277,9 +247,6 @@ export default function App() {
           setVips(data.predictions);
           const now = Date.now();
           if (now - lastSound.current > 3000) { playAlertSound(); lastSound.current = now; }
-          
-          // Kirim notifikasi push lokal
-          data.predictions.forEach(v => sendVipNotification(v.identity, v.confidence));
           
           data.predictions.forEach(v => sendToEO(v.identity, v.confidence, photo.base64));
           
@@ -322,39 +289,30 @@ export default function App() {
     if (!isScanning) processFrame();
   };
 
+  const toggleWebcam = () => {
+  if (!socketRef.current) return;
+  if (webcamActive) {
+    socketRef.current.emit("stop_webcam");
+    } else {
+      socketRef.current.emit("start_webcam");
+    }
+  };
+
   const renderBoxes = () => {
     if (!boxes.length) return null;
     const scaleX = width / camSize.w;
     const scaleY = height / camSize.h;
-    return boxes.map((box, i) => {
-      const bx = box.x1 * scaleX;
-      const by = box.y1 * scaleY;
-      const bw = (box.x2 - box.x1) * scaleX;
-      const bh = (box.y2 - box.y1) * scaleY;
-      const color = box.is_vip ? '#00E676' : '#FF9100';
-
-      // Label ditaruh di ATAS bbox, kalau terlalu mepet atas taruh di bawah
-      const labelTop = by > 26 ? by - 24 : by + bh + 4;
-      // Label mulai dari kiri bbox, tapi tidak boleh melewati kanan layar
-      const labelLeft = Math.min(bx, width - 120);
-
-      return (
-        <React.Fragment key={i}>
-          {/* Kotak bbox */}
-          <View style={[styles.bbox, { left: bx, top: by, width: bw, height: bh, borderColor: color }]} />
-          {/* Label bebas lebar, tidak terpotong */}
-          <View style={[styles.bboxLabel, {
-            backgroundColor: color,
-            left: labelLeft,
-            top: labelTop,
-          }]}>
-            <Text style={styles.bboxText} numberOfLines={1}>
-              {box.name} {box.score}%
-            </Text>
-          </View>
-        </React.Fragment>
-      );
-    });
+    return boxes.map((box, i) => (
+      <View key={i} style={[styles.bbox, { 
+        left: box.x1 * scaleX, top: box.y1 * scaleY, 
+        width: (box.x2-box.x1)*scaleX, height: (box.y2-box.y1)*scaleY, 
+        borderColor: box.is_vip ? '#00E676' : '#FF9100' 
+      }]}>
+        <View style={[styles.bboxLabel, { backgroundColor: box.is_vip ? '#00E676' : '#FF9100' }]}>
+          <Text style={styles.bboxText}>{box.name} {box.score}%</Text>
+        </View>
+      </View>
+    ));
   };
 
   //SCREENS RENDERING 
@@ -382,9 +340,9 @@ export default function App() {
             <Text style={styles.qrSubtitle}>Arahkan kamera ke QR Code di website EO</Text>
           </View>
           <View style={styles.qrTargetBox} />
-          <TouchableOpacity style={styles.btnBypass} onPress={() => setScreen('home')}>
+          {/* <TouchableOpacity style={styles.btnBypass} onPress={() => setScreen('home')}>
             <Text style={styles.btnTextGold}>BYPASS LOGIN (TESTING)</Text>
-          </TouchableOpacity>
+          </TouchableOpacity> */}
         </View>
       </View>
     );
@@ -415,6 +373,24 @@ export default function App() {
           <TouchableOpacity style={styles.btnOutline} onPress={() => { setScreen('attendance'); fetchAttendance(); }}>
             <Ionicons name="people-outline" size={24} color="#D4AF37" style={{marginRight:10}} />
             <Text style={styles.btnTextGold}>ARSIP KEHADIRAN</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity 
+            style={[styles.btnOutline, { 
+              borderColor: webcamActive ? '#FF5252' : '#D4AF37',
+              marginTop: 15 
+            }]} 
+            onPress={toggleWebcam}
+          >
+            <Ionicons 
+              name={webcamActive ? "videocam-off-outline" : "videocam-outline"} 
+              size={22} 
+              color={webcamActive ? '#FF5252' : '#D4AF37'} 
+              style={{marginRight:10}} 
+            />
+            <Text style={[styles.btnTextGold, { color: webcamActive ? '#FF5252' : '#D4AF37' }]}>
+              {webcamActive ? "NONAKTIFKAN WEBCAM" : "AKTIFKAN WEBCAM"}
+            </Text>
           </TouchableOpacity>
 
           {/* --- TOMBOL LOGOUT (TANPA BORDER) --- */}
@@ -533,12 +509,12 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#121212' },
   bgImage: { flex: 1, resizeMode: 'cover' },
   darkOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'center', alignItems: 'center' },
-  qrOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', alignItems: 'center' },
+  qrOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center' },
   qrHeader: { alignItems: 'center', marginBottom: 40 },
   qrTitle: { color: '#D4AF37', fontSize: 32, fontWeight: 'bold', letterSpacing: 2 },
   qrSubtitle: { color: '#fff', fontSize: 14, marginTop: 5 },
-  qrTargetBox: { width: 260, height: 260, borderWidth: 4, borderColor: '#D4AF37', borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.05)' },
-  btnBypass: { marginTop: 40, padding: 15, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 12 },
+  qrTargetBox: { width: 260, height: 260, borderWidth: 4, borderColor: '#D4AF37', borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.0)' },
+  // btnBypass: { marginTop: 40, padding: 15, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 12 },
   titleContainer: { alignItems: 'center', marginBottom: 60 },
   title: { fontSize: 38, fontWeight: '900', color: '#fff', letterSpacing: 2 },
   subtitle: { fontSize: 14, color: '#D4AF37', letterSpacing: 4, textTransform: 'uppercase' },
@@ -549,9 +525,9 @@ const styles = StyleSheet.create({
   btnTextWhite: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
   tokenBadge: { position: 'absolute', top: 60, right: 20, flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.6)', padding: 10, borderRadius: 20, borderWidth: 1, borderColor: '#D4AF37' },
   tokenText: { color: '#D4AF37', fontSize: 10, fontWeight: 'bold' },
-  bbox: { position: 'absolute', borderWidth: 2, borderRadius: 6 },
-  bboxLabel: { position: 'absolute', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  bboxText: { color: '#000', fontWeight: 'bold' },
+  bbox: { position: 'absolute', borderWidth: 3, borderRadius: 8 },
+  bboxLabel: { position: 'absolute', top: -30, left: 0, paddingHorizontal: 10, paddingVertical: 2, borderRadius: 6 },
+  bboxText: { color: '#000', fontSize: 12, fontWeight: 'bold' },
   topControls: { position: 'absolute', top: 55, left: 25 },
   iconBtn: { backgroundColor: 'rgba(0,0,0,0.7)', padding: 12, borderRadius: 50 },
   overlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', pointerEvents: 'none' },

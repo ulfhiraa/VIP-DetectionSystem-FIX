@@ -6,5 +6,7 @@
   "urlRandomness": null,
   "https": false,
   "scheme": null,
-  "devClient": false
+  "devClient": false,
+  "typescript.excludeAutoDiscoveredPackages": true,
+  "typescript.tsserver.experimental.enableProjectDiagnostics": false
 }
